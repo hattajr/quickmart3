@@ -207,3 +207,63 @@ def test_recent_invoices_lists_newest_first(conn: sqlite3.Connection) -> None:
     assert [r.invoice.invoice_date for r in recent] == ["2026-11-19", "2026-11-05"]
     with pytest.raises(ValueError):
         pricing.recent_invoices(conn, 0)
+
+
+def test_add_product_creates_and_matches_it_then_undo_removes_it(conn: sqlite3.Connection) -> None:
+    snack = line_named(newest_review(conn), "Zzyzx Qwerty Snack 100g")
+    product_id = pricing.add_product(conn, snack.item_id, "  Zzyzx Qwerty Snack 100g ", " ", "pcs", 3400)
+
+    row = conn.execute(
+        "SELECT name, brand, price, unit, purchase_price FROM products WHERE id = ?", (product_id,)
+    ).fetchone()
+    assert row == ("Zzyzx Qwerty Snack 100g", None, 3400, "pcs", 2900)
+    added = line_named(newest_review(conn), "Zzyzx Qwerty Snack 100g")
+    assert added.shop is not None and added.shop.id == product_id
+    assert added.review == pricing.Review("added", product_id, None, 3400)
+    assert newest_review(conn).to_fix_count == 2
+    with pytest.raises(ReviewError, match="already handled"):
+        pricing.apply_skip(conn, snack.item_id)
+
+    assert pricing.undo_review(conn, snack.item_id) == "added"
+    assert conn.execute("SELECT count(*) FROM products WHERE id = ?", (product_id,)).fetchone() == (0,)
+    after = line_named(newest_review(conn), "Zzyzx Qwerty Snack 100g")
+    assert (after.status, after.review) == ("no_match", None)
+
+
+def test_add_product_refuses_taken_names_bad_input_and_handled_lines(conn: sqlite3.Connection) -> None:
+    snack = line_named(newest_review(conn), "Zzyzx Qwerty Snack 100g")
+    with pytest.raises(ReviewError, match="already has Indomie mie goreng"):
+        pricing.add_product(conn, snack.item_id, "INDOMIE MIE GORENG", "", "", 1000)
+    with pytest.raises(ReviewError, match="name"):
+        pricing.add_product(conn, snack.item_id, "   ", "", "", 1000)
+    with pytest.raises(ReviewError, match="price"):
+        pricing.add_product(conn, snack.item_id, "New snack", "", "", 0)
+    with pytest.raises(ReviewError, match="under 500"):
+        pricing.add_product(conn, snack.item_id, "New snack", "b" * 501, "", 1000)
+    with pytest.raises(ReviewError, match="no longer exists"):
+        pricing.add_product(conn, 999, "New snack", "", "", 1000)
+    pricing.apply_skip(conn, snack.item_id)
+    with pytest.raises(ReviewError, match="already handled"):
+        pricing.add_product(conn, snack.item_id, "New snack", "", "", 1000)
+    assert conn.execute("SELECT count(*) FROM products").fetchone() == (3,)
+
+
+def test_undo_keeps_an_added_product_that_was_changed_or_sold(conn: sqlite3.Connection) -> None:
+    snack = line_named(newest_review(conn), "Zzyzx Qwerty Snack 100g")
+    product_id = pricing.add_product(conn, snack.item_id, "Zzyzx Qwerty Snack", "", "pcs", 3400)
+    conn.execute("UPDATE products SET price = 3500 WHERE id = ?", (product_id,))
+    conn.commit()
+    with pytest.raises(ReviewError, match="changed"):
+        pricing.undo_review(conn, snack.item_id)
+
+    conn.execute("UPDATE products SET price = 3400 WHERE id = ?", (product_id,))
+    conn.execute(
+        "INSERT INTO sold_items (session_id, item_id, item_name, price_at_purchase, quantity, total_price)"
+        " VALUES ('s1', ?, 'Zzyzx Qwerty Snack', 3400, 1, 3400)",
+        (product_id,),
+    )
+    conn.commit()
+    with pytest.raises(ReviewError, match="sold"):
+        pricing.undo_review(conn, snack.item_id)
+    kept = line_named(newest_review(conn), "Zzyzx Qwerty Snack 100g")
+    assert kept.review is not None and kept.review.action == "added"

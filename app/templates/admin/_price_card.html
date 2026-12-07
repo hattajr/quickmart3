@@ -1,11 +1,12 @@
 {% set s = line.shop %}{% set r = line.review %}{% set id = line.item_id %}
-<div class="scard{% if r %} dim{% endif %}" id="line-{{ id }}">
+{% set added = r and r.action == 'added' %}
+<div class="scard{% if r %} dim{% endif %}" id="line-{{ id }}"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
     <div>
         <div class="s-name">{{ line.name_latin }}</div>
         <div class="s-ko">{{ line.product_name }} · {{ line.cost.basis }}</div>
     </div>
     <div class="s-match">
-        {% if s %}Shop: <b>{{ s.label }}</b>{% if line.check_match %}<span class="pill warn"><span class="icon">warning</span>Check match</span>{% endif %}
+        {% if s %}Shop: <b>{{ s.label }}</b>{% if added %}<span class="pill ok">New</span>{% endif %}{% if line.check_match %}<span class="pill warn"><span class="icon">warning</span>Check match</span>{% endif %}
         {% elif line.status == 'not_sold' %}<span class="pill mute">Not sold in the shop</span>
         {% else %}<span class="pill bad">Not in your shop</span>{% endif %}
         {% if not r and (s or line.status == 'not_sold') %}
@@ -13,7 +14,7 @@
         {% endif %}
     </div>
 
-    {% if s %}
+    {% if s and not added %}
     {% set m = line.markup_now_pct %}
     <form class="stack-sm" x-data="{ price: '{{ (r.new_price if r and r.new_price else line.suggested_price)|won }}', pct: {{ 'null' if r else markup_suggest_pct }} }"
         hx-post="/admin/invoices/items/{{ id }}/update" hx-target="#line-{{ id }}" hx-swap="outerHTML">
@@ -65,6 +66,7 @@
     {% if r %}
     <div class="done-line">
         {% if r.action == 'updated' %}<span class="pill ok"><span class="icon">check</span>Updated to ₩{{ r.new_price|won }}</span>
+        {% elif added %}<span class="pill ok"><span class="icon">check</span>Added at ₩{{ r.new_price|won }}</span>
         {% else %}<span class="pill mute">Skipped</span>{% endif %}
         <button class="linkbtn" type="button" hx-post="/admin/invoices/items/{{ id }}/undo" hx-target="#line-{{ id }}" hx-swap="outerHTML"><span class="icon">undo</span>Undo</button>
     </div>

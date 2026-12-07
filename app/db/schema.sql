@@ -245,3 +245,15 @@ CREATE TABLE IF NOT EXISTS supplier_price_reviews (
     FOREIGN KEY (item_id) REFERENCES supplier_invoice_items(id) ON DELETE CASCADE,
     FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL
 );
+
+-- Shop products the admin added from an invoice line the shop had no match for. A line has either
+-- this row or a supplier_price_reviews row, never both. price lets Undo remove the product only
+-- while nobody has changed it.
+CREATE TABLE IF NOT EXISTS supplier_added_products (
+    item_id INTEGER PRIMARY KEY,
+    product_id INTEGER NOT NULL UNIQUE,
+    price INTEGER NOT NULL CHECK (price > 0),
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (item_id) REFERENCES supplier_invoice_items(id) ON DELETE CASCADE,
+    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+);

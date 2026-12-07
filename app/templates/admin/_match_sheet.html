@@ -6,11 +6,14 @@
         <button class="icon-btn" type="button" onclick="closeSheet()" aria-label="Close"><span class="icon">close</span></button>
     </div>
     <div class="prow-sub">{{ line.name_latin }} · {{ line.product_name }} · cost {{ line.cost.cost_won|won }}/pc</div>
-    <label class="search" for="match-q"><span class="icon">search</span>
-        <input type="search" id="match-q" name="q" placeholder="Search your products" aria-label="Search your products" autocomplete="off"
-            hx-get="/admin/invoices/items/{{ line.item_id }}/match/search" hx-trigger="input changed delay:250ms, search"
-            hx-target="#match-results">
-    </label>
+    <div class="searchrow">
+        <label class="search" for="match-q"><span class="icon">search</span>
+            <input type="search" id="match-q" name="q" placeholder="Search your products" aria-label="Search your products" autocomplete="off"
+                hx-get="/admin/invoices/items/{{ line.item_id }}/match/search" hx-trigger="input changed delay:250ms, search"
+                hx-target="#match-results">
+        </label>
+        <button class="addbtn" type="button" hx-get="/admin/invoices/items/{{ line.item_id }}/add-product" hx-target="#sheet"><span class="icon">add</span>Add</button>
+    </div>
     <div class="sec-l">Closest names</div>
     <div id="match-results" class="stack-sm">{% include "admin/_match_results.html" %}</div>
     <button class="alt" type="button" hx-post="/admin/invoices/items/{{ line.item_id }}/match" hx-vals='{"product_id": ""}'

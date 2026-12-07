@@ -61,18 +61,24 @@ ADMIN_PASSWORD: str = _required_env("ADMIN_PASSWORD")
 SESSION_COOKIE_SECURE: bool = _env_flag("SESSION_COOKIE_SECURE")
 
 # Payment and contact details are deployment configuration, not source code.
+# The subtitles are optional second lines, such as the bank's English name under its Korean one.
 PAYMENT_BANK_NAME: str = os.getenv("PAYMENT_BANK_NAME", "").strip()
+PAYMENT_BANK_SUBTITLE: str = os.getenv("PAYMENT_BANK_SUBTITLE", "").strip()
+# A static path such as /static/images/banks/kfcc.svg; the modal shows no logo when empty.
+PAYMENT_BANK_LOGO: str = os.getenv("PAYMENT_BANK_LOGO", "").strip()
 PAYMENT_ACCOUNT_NAME: str = os.getenv("PAYMENT_ACCOUNT_NAME", "").strip()
+PAYMENT_ACCOUNT_NAME_SUBTITLE: str = os.getenv("PAYMENT_ACCOUNT_NAME_SUBTITLE", "").strip()
 PAYMENT_ACCOUNT_NUMBER: str = os.getenv("PAYMENT_ACCOUNT_NUMBER", "").strip()
-PAYMENT_CONFIRMATION_PHONE: str = os.getenv("PAYMENT_CONFIRMATION_PHONE", "").strip()
-PAYMENT_FEEDBACK_PHONE: str = os.getenv("PAYMENT_FEEDBACK_PHONE", "").strip()
+PAYMENT_CONTACT_PHONE: str = os.getenv("PAYMENT_CONTACT_PHONE", "").strip()
 
 PAYMENT_TEMPLATE_CONTEXT = {
     "payment_bank_name": PAYMENT_BANK_NAME,
+    "payment_bank_subtitle": PAYMENT_BANK_SUBTITLE,
+    "payment_bank_logo": PAYMENT_BANK_LOGO,
     "payment_account_name": PAYMENT_ACCOUNT_NAME,
+    "payment_account_name_subtitle": PAYMENT_ACCOUNT_NAME_SUBTITLE,
     "payment_account_number": PAYMENT_ACCOUNT_NUMBER,
-    "payment_confirmation_phone": PAYMENT_CONFIRMATION_PHONE,
-    "payment_feedback_phone": PAYMENT_FEEDBACK_PHONE,
+    "payment_contact_phone": PAYMENT_CONTACT_PHONE,
 }
 
 # Fuzzy search configuration

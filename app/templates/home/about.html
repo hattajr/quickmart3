@@ -1,60 +1,91 @@
 <dialog id="about" x-data
-    class="fixed inset-0 m-auto w-full max-w-md p-6 bg-[#fff4da] border-3 rounded-xl border-gray-900 shadow-[10px_10px_0px] shadow-gray-900 backdrop:backdrop-blur-sm backdrop:bg-black/30">
-    <div class="flex justify-between items-center mb-6">
-        <h2 class="text-2xl font-bold text-gray-900">Payment & Contact</h2>
-        <button autofocus @click="$el.closest('dialog').close()" class="hover:opacity-80 transition-opacity">
+    class="fixed inset-0 m-auto w-full max-w-md p-5 bg-[#fff4da] border-3 rounded-xl border-gray-900 shadow-[10px_10px_0px] shadow-gray-900 backdrop:backdrop-blur-sm backdrop:bg-black/30">
+    <div class="flex justify-between items-center mb-5">
+        <h2 class="text-2xl font-bold text-gray-900">Payment &amp; Contact</h2>
+        <button autofocus @click="$el.closest('dialog').close()" aria-label="Close"
+            class="size-11 -m-2.5 flex items-center justify-center hover:opacity-80 transition-opacity">
             <span class="material-symbols-outlined text-2xl text-gray-700">close</span>
         </button>
     </div>
 
-    <div class="space-y-6">
+    <div class="space-y-5">
         {% if payment_bank_name and payment_account_name and payment_account_number %}
-        <div class="bg-white border-2 border-gray-900 rounded-lg p-4 shadow-[4px_4px_0px] shadow-gray-900">
-            <h3 class="text-lg font-bold text-gray-900 mb-3 flex items-center gap-2">
-                <span class="material-symbols-outlined">account_balance</span>
-                Bank Information
-            </h3>
-            <div class="space-y-2">
-                <div class="flex justify-between items-center">
-                    <span class="text-sm font-medium text-gray-600">Bank</span>
-                    <span class="font-semibold text-gray-900">{{ payment_bank_name }}</span>
+        <section class="bg-white border-2 border-gray-900 rounded-lg p-4 shadow-[4px_4px_0px] shadow-gray-900">
+            <div class="flex items-center gap-3">
+                <div class="size-12 shrink-0 border-2 border-gray-900 rounded-lg bg-white flex items-center justify-center">
+                    {% if payment_bank_logo %}
+                    <img src="{{ payment_bank_logo }}" alt="{{ payment_bank_name }} logo" class="w-8 h-auto">
+                    {% else %}
+                    <span class="material-symbols-outlined text-gray-900">account_balance</span>
+                    {% endif %}
                 </div>
-                <div class="flex justify-between items-center">
-                    <span class="text-sm font-medium text-gray-600">Account Name</span>
-                    <span class="font-semibold text-gray-900">{{ payment_account_name }}</span>
-                </div>
-                <div class="flex justify-between items-center">
-                    <span class="text-sm font-medium text-gray-600">Account Number</span>
-                    <span class="font-mono font-bold text-gray-900 tracking-wide">{{ payment_account_number }}</span>
+                <div class="min-w-0">
+                    <div class="text-lg font-bold text-gray-900 leading-tight">{{ payment_bank_name }}</div>
+                    {% if payment_bank_subtitle %}
+                    <div class="text-[13px] font-medium text-gray-600 mt-0.5">{{ payment_bank_subtitle }}</div>
+                    {% endif %}
                 </div>
             </div>
-        </div>
-        {% endif %}
 
-        {% if payment_confirmation_phone or payment_feedback_phone %}
-        <div class="bg-white border-2 border-gray-900 rounded-lg p-4 shadow-[4px_4px_0px] shadow-gray-900">
-            <h3 class="text-lg font-bold text-gray-900 mb-3 flex items-center gap-2">
-                <span class="material-symbols-outlined">contact_phone</span>
-                Contact Us
-            </h3>
-            <div class="space-y-2">
-                {% if payment_confirmation_phone %}
-                <div class="flex justify-between items-center">
-                    <span class="text-sm font-medium text-gray-600">Confirmation</span>
-                    <a href="tel:{{ payment_confirmation_phone }}" class="font-semibold text-blue-600 hover:underline">{{ payment_confirmation_phone }}</a>
+            <div class="border-t-2 border-dashed border-gray-200 my-3.5"></div>
+
+            <div class="text-[13px] font-medium text-gray-600 mb-0.5">Account name</div>
+            <div class="font-semibold text-gray-900 leading-snug">{{ payment_account_name }}</div>
+            {% if payment_account_name_subtitle %}
+            <div class="text-sm text-gray-600 leading-snug">{{ payment_account_name_subtitle }}</div>
+            {% endif %}
+
+            <div class="text-[13px] font-medium text-gray-600 mt-3.5 mb-1.5">Account number</div>
+            <div x-data="{
+                    state: 'idle',
+                    timer: null,
+                    async copy(number) {
+                        clearTimeout(this.timer);
+                        try {
+                            if (!navigator.clipboard) throw new Error('clipboard needs a secure (https) page');
+                            await navigator.clipboard.writeText(number.replace(/\D/g, ''));
+                            this.state = 'copied';
+                        } catch (err) {
+                            console.error('copy account number failed', err);
+                            this.state = 'failed';
+                        }
+                        this.timer = setTimeout(() => this.state = 'idle', 2000);
+                    },
+                }">
+                <div class="flex items-center justify-between gap-2 bg-sky-50 border-2 border-gray-900 rounded-lg py-1.5 pr-1.5 pl-3">
+                    <span class="font-mono text-[17px] font-bold tracking-wide text-gray-900 whitespace-nowrap">{{ payment_account_number }}</span>
+                    <button type="button" aria-label="Copy account number"
+                        data-number="{{ payment_account_number }}"
+                        @click="copy($el.dataset.number)"
+                        :class="{ 'bg-blue-500': state === 'idle', 'bg-green-600': state === 'copied', 'bg-red-600': state === 'failed' }"
+                        class="size-11 shrink-0 bg-blue-500 text-white border-2 border-gray-900 rounded-lg flex items-center justify-center shadow-[2px_2px_0px] shadow-gray-900 transition active:translate-x-0.5 active:translate-y-0.5 active:shadow-none">
+                        <span class="material-symbols-outlined text-[22px]"
+                            x-text="{ idle: 'content_copy', copied: 'check', failed: 'error' }[state]">content_copy</span>
+                    </button>
                 </div>
-                {% endif %}
-                {% if payment_feedback_phone %}
-                <div class="flex justify-between items-center">
-                    <span class="text-sm font-medium text-gray-600">Feedback</span>
-                    <a href="tel:{{ payment_feedback_phone }}" class="font-semibold text-blue-600 hover:underline">{{ payment_feedback_phone }}</a>
-                </div>
-                {% endif %}
+                <div aria-live="polite" class="min-h-[18px] mt-1 text-right text-xs font-semibold"
+                    :class="state === 'copied' ? 'text-green-700' : 'text-red-700'"
+                    x-text="{ idle: '', copied: 'Copied', failed: 'Could not copy, please type it in' }[state]"></div>
             </div>
-        </div>
+        </section>
         {% endif %}
 
-        {% if not (payment_bank_name and payment_account_name and payment_account_number) and not (payment_confirmation_phone or payment_feedback_phone) %}
+        {% if payment_contact_phone %}
+        <section class="bg-white border-2 border-gray-900 rounded-lg p-4 shadow-[4px_4px_0px] shadow-gray-900">
+            <div class="text-[13px] font-medium text-gray-600 mb-2">Have any questions?</div>
+            <a href="tel:{{ payment_contact_phone | replace(' ', '') }}" class="flex items-center gap-3 text-gray-900 group">
+                <span class="size-11 shrink-0 bg-blue-500 text-white border-2 border-gray-900 rounded-lg flex items-center justify-center shadow-[2px_2px_0px] shadow-gray-900 transition group-active:translate-x-0.5 group-active:translate-y-0.5 group-active:shadow-none">
+                    <span class="material-symbols-outlined text-[22px]">call</span>
+                </span>
+                <span>
+                    <span class="block text-xl font-bold text-blue-600 tracking-wide">{{ payment_contact_phone }}</span>
+                    <span class="block text-[13px] text-gray-600">Tap to call or text</span>
+                </span>
+            </a>
+        </section>
+        {% endif %}
+
+        {% if not (payment_bank_name and payment_account_name and payment_account_number) and not payment_contact_phone %}
         <p class="text-gray-600">Payment and contact details are not configured.</p>
         {% endif %}
     </div>

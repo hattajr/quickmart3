@@ -11,6 +11,7 @@ MARKUP_SUGGEST_PCT = 15
 MARKUP_CHOICES_PCT = (5, 10, 15, 20, 30, 50)
 PRICE_STEP_WON = 100
 PRICE_WON_MAX = 10_000_000
+PRODUCT_TEXT_CHARS_MAX = 500
 MATCH_SCORE_MIN = 70
 MATCH_SCORE_SURE = 90
 MATCH_CANDIDATES_MAX = 5
@@ -50,6 +51,8 @@ class ShopProduct:
 
 @dataclass(frozen=True)
 class Review:
+    """What the admin did with one invoice line: updated, skipped or added."""
+
     action: str
     product_id: int | None
     old_price: int | None
@@ -218,11 +221,12 @@ def rank_products(
 _ITEM_SQL = (
     "SELECT i.id, i.product_id, p.name_latin, i.product_name, i.items_per_box, i.unit_price, i.amount, i.note,"
     " m.supplier_product_id IS NOT NULL, m.product_id,"
-    " r.action, r.product_id, r.old_price, r.new_price"
+    " r.action, r.product_id, r.old_price, r.new_price, a.product_id, a.price"
     " FROM supplier_invoice_items i"
     " JOIN supplier_products p ON p.id = i.product_id"
     " LEFT JOIN supplier_product_matches m ON m.supplier_product_id = i.product_id"
     " LEFT JOIN supplier_price_reviews r ON r.item_id = i.id"
+    " LEFT JOIN supplier_added_products a ON a.item_id = i.id"
     " WHERE i.invoice_id = ? AND i.struck_out = 0 AND i.unit_price > 0"
     " ORDER BY i.page_no, i.line_no"
 )
@@ -270,6 +274,25 @@ def _match(
     return None, "none", ranked[0][1] if ranked else None
 
 
+def _review(
+    item_id: int,
+    action: str | None,
+    product_id: int | None,
+    old_price: int | None,
+    new_price: int | None,
+    added_product_id: int | None,
+    added_price: int | None,
+) -> Review | None:
+    """Return the decision on one line from its price review or its added product."""
+    if action is not None and added_product_id is not None:
+        raise RuntimeError(f"invoice line {item_id} has both a price review and an added product")
+    if action is not None:
+        return Review(str(action), product_id, old_price, new_price)
+    if added_product_id is not None:
+        return Review("added", int(added_product_id), None, added_price)
+    return None
+
+
 def build_review(
     conn: sqlite3.Connection, invoice_id: int, shop: list[ShopProduct] | None = None
 ) -> InvoiceReview | None:
@@ -284,7 +307,7 @@ def build_review(
     for found in conn.execute(_ITEM_SQL, (invoice_id,)).fetchall():
         row = tuple(found)
         item_id, product_id, name_latin, product_name, per_box, unit_price, amount, note = row[:8]
-        has_saved, saved_id, action, review_product, old_price, new_price = row[8:]
+        has_saved, saved_id, action, review_product, old_price, new_price, added_id, added_price = row[8:]
         if is_shipping(str(name_latin), str(product_name)):
             continue
         shop_product, source, score = _match(str(name_latin), bool(has_saved), saved_id, shop, choices)
@@ -292,7 +315,7 @@ def build_review(
         cost = unit_cost(int(unit_price), int(amount), str(per_box), str(note), shop_price)
         prev = previous.get(int(product_id))
         prev_cost = unit_cost(prev[0], prev[1], prev[2], prev[3], shop_price).cost_won if prev else None
-        review = None if action is None else Review(str(action), review_product, old_price, new_price)
+        review = _review(int(item_id), action, review_product, old_price, new_price, added_id, added_price)
         lines.append(
             PriceLine(
                 item_id=int(item_id),
@@ -403,8 +426,64 @@ def apply_skip(conn: sqlite3.Connection, item_id: int) -> None:
         )
 
 
-def undo_review(conn: sqlite3.Connection, item_id: int) -> None:
-    """Undo an Update or Skip; an update is reverted only if nobody changed that price since."""
+def add_product(conn: sqlite3.Connection, item_id: int, name: str, brand: str, unit: str, price_won: int) -> int:
+    """Add a shop product for an invoice line, match the line's supplier product to it, and record it for Undo."""
+    clean_name, clean_brand, clean_unit = name.strip(), brand.strip(), unit.strip()
+    if not clean_name:
+        raise ReviewError("Give the product a name.")
+    if max(len(clean_name), len(clean_brand), len(clean_unit)) > PRODUCT_TEXT_CHARS_MAX:
+        raise ReviewError(f"Keep the name, brand and unit under {PRODUCT_TEXT_CHARS_MAX} characters.")
+    if not 0 < price_won <= PRICE_WON_MAX:
+        raise ReviewError(f"Type a price from 1 to {PRICE_WON_MAX:,} won.")
+    line = price_line(conn, item_id)
+    if line is None:
+        raise ReviewError("This invoice line no longer exists.")
+    if line.review is not None:
+        raise ReviewError("This line was already handled. Undo it first.")
+    taken = conn.execute("SELECT name FROM products WHERE name = ? COLLATE NOCASE", (clean_name,)).fetchone()
+    if taken is not None:
+        raise ReviewError(f"The shop already has {taken[0]}. Go back and pick it from the list.")
+    cost_won = unit_cost_for(conn, item_id, price_won)
+    try:
+        with conn:
+            cursor = conn.execute(
+                "INSERT INTO products (name, brand, price, unit, purchase_price) VALUES (?, ?, ?, ?, ?)",
+                (clean_name, clean_brand or None, price_won, clean_unit or None, cost_won),
+            )
+            product_id = cursor.lastrowid
+            if product_id is None:
+                raise RuntimeError("INSERT INTO products returned no row id")
+            conn.execute(
+                "INSERT INTO supplier_added_products (item_id, product_id, price) VALUES (?, ?, ?)",
+                (item_id, product_id, price_won),
+            )
+            _save_match(conn, line.supplier_product_id, product_id)
+    except sqlite3.IntegrityError as error:
+        # Only a second tap racing the first gets here: both checks above passed for it.
+        raise ReviewError("This line was just handled. Reload the page to see it.") from error
+    return product_id
+
+
+def _undo_add(conn: sqlite3.Connection, item_id: int, product_id: int, price_won: int) -> None:
+    """Remove the product an invoice line added, unless it was changed or sold since."""
+    try:
+        with conn:
+            conn.execute("DELETE FROM supplier_added_products WHERE item_id = ?", (item_id,))
+            cursor = conn.execute("DELETE FROM products WHERE id = ? AND price = ?", (product_id, price_won))
+            if cursor.rowcount != 1:
+                raise ReviewError("The product's price was changed after it was added, so it stays in the shop.")
+    except sqlite3.IntegrityError as error:
+        raise ReviewError("This product has sold since it was added, so it stays in the shop.") from error
+
+
+def undo_review(conn: sqlite3.Connection, item_id: int) -> str:
+    """Undo an Update, Skip or Add and return which it was; changed or sold products are left as they are."""
+    added = conn.execute(
+        "SELECT product_id, price FROM supplier_added_products WHERE item_id = ?", (item_id,)
+    ).fetchone()
+    if added is not None:
+        _undo_add(conn, item_id, int(added[0]), int(added[1]))
+        return "added"
     row = conn.execute(
         "SELECT action, product_id, old_price, new_price, old_purchase_price FROM supplier_price_reviews"
         " WHERE item_id = ?",
@@ -423,6 +502,7 @@ def undo_review(conn: sqlite3.Connection, item_id: int) -> None:
             if cursor.rowcount != 1:
                 raise ReviewError("The price was changed again after this update, so it was left as it is.")
         conn.execute("DELETE FROM supplier_price_reviews WHERE item_id = ?", (item_id,))
+    return str(action)
 
 
 def set_match(conn: sqlite3.Connection, item_id: int, product_id: int | None) -> None:

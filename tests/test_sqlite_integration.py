@@ -638,3 +638,32 @@ def test_seen_message_cookie_ignores_anything_but_an_id(harness: AppHarness) -> 
     assert seen_message_id("42") == 42
     for bad in (None, "", "-3", "4.2", "abc", "9" * 20, str(2**63)):
         assert seen_message_id(bad) == 0
+
+
+def test_add_product_from_an_invoice_line_then_undo(harness: AppHarness) -> None:
+    """Add beside the search makes a shop product from the line, matches it, and Undo removes it."""
+    invoice_id = _store_invoice(harness.sqlite_path)
+    item_id = _query_value(harness.sqlite_path, "SELECT id FROM supplier_invoice_items")
+    url = f"/admin/invoices/items/{item_id}/add-product"
+    assert harness.client.get(url).status_code == 401
+
+    _login(harness)
+    assert "Not in your shop" in harness.client.get(f"/admin/invoices/{invoice_id}").text
+    assert url in harness.client.get(f"/admin/invoices/items/{item_id}/match").text
+    sheet = harness.client.get(url)
+    assert 'value="Hydro Coco 330ml"' in sheet.text and "price: '1,800'" in sheet.text
+
+    no_price = harness.client.post(url, data={"name": "Hydro Coco 330ml", "unit": "pcs", "price": ""})
+    assert "Type a price" in no_price.text and 'value="Hydro Coco 330ml"' in no_price.text
+
+    added = harness.client.post(url, data={"name": "Hydro Coco 330ml", "brand": "", "unit": "pcs", "price": "1,800"})
+    assert 'hx-swap-oob="outerHTML"' in added.text
+    assert "Added at ₩1,800" in added.text and "All done" in added.text
+    row = _query_one(harness.sqlite_path, "SELECT id, price, purchase_price, unit FROM products")
+    assert (row["price"], row["purchase_price"], row["unit"]) == (1800, 1542, "pcs")
+    assert _query_value(harness.sqlite_path, "SELECT product_id FROM supplier_product_matches") == row["id"]
+    assert "already handled" in harness.client.post(url, data={"name": "Other", "price": "1,800"}).text
+
+    undone = harness.client.post(f"/admin/invoices/items/{item_id}/undo")
+    assert "The new product was removed" in undone.text and "Not in your shop" in undone.text
+    assert _query_value(harness.sqlite_path, "SELECT COUNT(*) FROM products") == 0

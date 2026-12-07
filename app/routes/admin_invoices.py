@@ -5,6 +5,7 @@ import io
 import logging
 import sqlite3
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
@@ -12,9 +13,9 @@ from fastapi.responses import HTMLResponse, Response
 from PIL import Image, UnidentifiedImageError
 
 from app.config import SQLITE_PATH
-from app.routes.admin_common import db_call, is_admin, parse_won, require_admin, templates
+from app.routes.admin_common import db_call, is_admin, parse_won, require_admin, templates, won
 from app.services.supplier_invoices import pricing, uploads
-from app.services.supplier_invoices.pricing import PriceLine, ReviewError
+from app.services.supplier_invoices.pricing import MARKUP_SUGGEST_PCT, PriceLine, ReviewError
 from app.services.supplier_invoices.reader_status import ReaderStatus, read_status, status_path
 from app.utils.product_cache import product_cache
 
@@ -24,6 +25,19 @@ router: APIRouter = APIRouter()
 
 RECENT_INVOICES_MAX = 20
 SEARCH_QUERY_CHARS_MAX = 100
+# Most shop products are sold by the piece; the admin changes it for the rest.
+NEW_PRODUCT_UNIT = "pcs"
+
+
+@dataclass(frozen=True)
+class AddForm:
+    """What the add-product sheet shows in its fields."""
+
+    name: str
+    brand: str
+    unit: str
+    price: str
+    markup_pct: int | None
 
 
 async def _reader() -> ReaderStatus:
@@ -211,7 +225,8 @@ async def invoice_page_image(request: Request, invoice_id: int, page_no: int) ->
 async def _decide(item_id: int, action: str, product_id: int | None, price: str) -> Response:
     """Apply update, skip or undo to one line and return its card with the new count."""
 
-    def work(conn: sqlite3.Connection) -> tuple[PriceLine | None, int, str]:
+    def work(conn: sqlite3.Connection) -> tuple[PriceLine | None, int, str, str]:
+        undone = ""
         try:
             if action == "update":
                 price_won = parse_won(price)
@@ -221,16 +236,16 @@ async def _decide(item_id: int, action: str, product_id: int | None, price: str)
             elif action == "skip":
                 pricing.apply_skip(conn, item_id)
             elif action == "undo":
-                pricing.undo_review(conn, item_id)
+                undone = pricing.undo_review(conn, item_id)
             else:
                 raise ValueError(f"unknown action {action!r}")
             problem = ""
         except ReviewError as error:
             problem = str(error)
         line, count = _card_with_count(conn, item_id)
-        return line, count, problem
+        return line, count, problem, undone
 
-    line, count, problem = await db_call(work)
+    line, count, problem, undone = await db_call(work)
     if line is None:
         return HTMLResponse(_toast("This invoice line no longer exists.", "error"))
     if problem:
@@ -238,6 +253,8 @@ async def _decide(item_id: int, action: str, product_id: int | None, price: str)
     if action in ("update", "undo"):
         product_cache.invalidate()
     message = {"update": "Price updated", "skip": "Skipped", "undo": "Undone"}[action]
+    if undone == "added":
+        message = "Undone. The new product was removed."
     if action == "update" and line.review is not None and line.shop is not None:
         message = f"{line.shop.label}: ₩{line.review.new_price:,}"
     return _card(line, _toast(message) + _fix_count(count))
@@ -328,3 +345,58 @@ async def save_match(request: Request, item_id: int, product_id: str = Form(""))
         return _card(line, close + _toast(problem, "error") + _fix_count(count))
     message = f"Matched to {line.shop.label}" if line.shop else "Marked as not sold in the shop"
     return _card(line, close + _toast(message) + _fix_count(count))
+
+
+def _add_sheet(request: Request, line: PriceLine, form: AddForm, error: str) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request, "admin/_add_product_sheet.html", {"line": line, "form": form, "error": error}
+    )
+
+
+@router.get("/admin/invoices/items/{item_id}/add-product", response_class=HTMLResponse)
+async def add_product_sheet(request: Request, item_id: int) -> Response:
+    """Return the sheet for adding an invoice line's product to the shop."""
+    require_admin(request)
+    line = await db_call(lambda conn: pricing.price_line(conn, item_id))
+    if line is None:
+        return HTMLResponse(_toast("This invoice line no longer exists.", "error"))
+    form = AddForm(line.name_latin, "", NEW_PRODUCT_UNIT, won(line.suggested_price), MARKUP_SUGGEST_PCT)
+    return _add_sheet(request, line, form, "")
+
+
+@router.post("/admin/invoices/items/{item_id}/add-product", response_class=HTMLResponse)
+async def add_product(
+    request: Request,
+    item_id: int,
+    name: str = Form(""),
+    brand: str = Form(""),
+    unit: str = Form(""),
+    price: str = Form(""),
+) -> Response:
+    """Add an invoice line's product to the shop, match the line to it, and close the sheet."""
+    require_admin(request)
+    price_won = parse_won(price) or 0
+
+    def work(conn: sqlite3.Connection) -> tuple[PriceLine | None, int, str]:
+        try:
+            pricing.add_product(conn, item_id, name, brand, unit, price_won)
+            problem = ""
+        except ReviewError as error:
+            problem = str(error)
+        line, count = _card_with_count(conn, item_id)
+        return line, count, problem
+
+    line, count, problem = await db_call(work)
+    if line is None:
+        return HTMLResponse(_toast("This invoice line no longer exists.", "error"))
+    if problem:
+        markup_pct = next((pct for pct, value in line.suggestions if value == price_won), None)
+        # Send back the parsed number, not the raw text, since the sheet puts it inside an Alpine string.
+        typed_price = won(price_won) if price_won else ""
+        return _add_sheet(request, line, AddForm(name, brand, unit, typed_price, markup_pct), problem)
+    if line.shop is None:
+        raise RuntimeError(f"invoice line {item_id} has no shop product right after adding one")
+    product_cache.invalidate()
+    logger.info("product %d added from invoice line %d: %s", line.shop.id, item_id, line.shop.name)
+    card = templates.get_template("admin/_price_card.html").render(line=line, oob=True)
+    return HTMLResponse(card + _toast(f"Added {line.shop.label} at ₩{price_won:,}") + _fix_count(count))

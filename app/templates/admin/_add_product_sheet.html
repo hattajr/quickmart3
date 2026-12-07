@@ -1,0 +1,46 @@
+<div class="veil" onclick="closeSheet()"></div>
+<div class="sheet" role="dialog" aria-label="Add to the shop">
+    <div class="grab"></div>
+    <div class="sheet-head">
+        <button class="icon-btn" type="button" hx-get="/admin/invoices/items/{{ line.item_id }}/match" hx-target="#sheet" aria-label="Back to the list"><span class="icon">arrow_back</span></button>
+        <h3>Add to the shop</h3>
+        <button class="icon-btn" type="button" onclick="closeSheet()" aria-label="Close"><span class="icon">close</span></button>
+    </div>
+    <div class="from"><span>From the invoice: {{ line.product_name }}</span><span class="nowrap">cost <b>{{ line.cost.cost_won|won }}/pc</b></span></div>
+    <form class="sheet-form" hx-post="/admin/invoices/items/{{ line.item_id }}/add-product" hx-target="#sheet"
+        x-data="{ price: '{{ form.price }}', pct: {{ 'null' if form.markup_pct is none else form.markup_pct }} }">
+        <label class="field" for="a-name"><span>Name</span>
+            <input id="a-name" name="name" value="{{ form.name }}" required maxlength="500" autocomplete="off">
+        </label>
+        <div class="fields2">
+            <label class="field" for="a-brand"><span>Brand</span>
+                <input id="a-brand" name="brand" value="{{ form.brand }}" maxlength="500" placeholder="Optional" autocomplete="off">
+            </label>
+            <label class="field" for="a-unit"><span>Unit</span>
+                <input id="a-unit" name="unit" value="{{ form.unit }}" maxlength="500" autocomplete="off">
+            </label>
+        </div>
+        <div class="s-grid two">
+            <div class="cell">
+                <div class="cell-l">Cost/pc</div>
+                <div class="cell-v">{{ line.cost.cost_won|won }}</div>
+                <span class="cell-n">from this invoice</span>
+            </div>
+            <div class="cell suggest">
+                <label class="cell-l" for="a-price">Price</label>
+                <input id="a-price" class="pinput" name="price" inputmode="numeric" autocomplete="off" required x-model="price" @input="pct = null">
+                <span class="cell-n" x-text="pct === null ? 'typed by you' : 'cost +' + pct + '%, rounded up'">{{ 'typed by you' if form.markup_pct is none else 'cost +' ~ form.markup_pct ~ '%, rounded up' }}</span>
+            </div>
+        </div>
+        <div class="mk" role="group" aria-label="Markup on cost">
+            {% for pct, value in line.suggestions %}
+            <button type="button" class="mk-b" @click="pct = {{ pct }}; price = '{{ value|won }}'" :aria-pressed="(pct === {{ pct }}).toString()">
+                <span class="mk-p">+{{ pct }}%</span><span class="mk-v">{{ value|won }}</span>
+            </button>
+            {% endfor %}
+        </div>
+        {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+        <button class="btn" type="submit"><span class="icon">add</span>Add and match</button>
+    </form>
+    <p class="hint">The cost is saved as its purchase price, and next week this product matches by itself.</p>
+</div>

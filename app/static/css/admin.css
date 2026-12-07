@@ -185,6 +185,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
 .b-upd { background: var(--blue); color: var(--white); box-shadow: var(--sh-md); }
 .b-upd:active { transform: translate(2px, 2px); box-shadow: var(--sh-sm); }
 .done-line { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+/* add-product sheet: cost beside the price being set */
+.s-grid.two { grid-template-columns: 1fr 1.3fr; }
+.from { display: flex; flex-wrap: wrap; gap: 0 6px; font-size: 12.5px; color: var(--gray-600); }
+.from b { color: var(--ink); }
+.nowrap { white-space: nowrap; }
 .htmx-request.scard, .htmx-request .scard { opacity: .6; }
 
 /* sheets: the shop's dialogs (butter, border-3, rounded-xl) over its backdrop-blur-sm bg-black/30 */

@@ -65,6 +65,19 @@ Useful `.env.dev` flags (copy `.env.example` first):
 
 Set either flag to `0` if you want to keep the local dev database between runs.
 
+## Read-only queries for scripts and agents
+
+SQLite has no database users, so a script or agent that should only read uses the read-only connection in `app/db/readonly.py`. It opens the file with `mode=ro` and lets through only reads and schema lookups: INSERT, UPDATE, DELETE, DDL, ATTACH and pragma changes are refused.
+
+```bash
+uv run python -m app.db.readonly --db data/quickmart.sqlite3 "SELECT id, name, price FROM products LIMIT 5"
+uv run python -m app.db.readonly --db data/quickmart.sqlite3 "PRAGMA table_info(products)"
+```
+
+It prints one JSON object per row (a BLOB shows as its size), at most 1000 rows (`--rows-max`), and stops a query after 30 seconds (`--time-limit-s`). It is safe to run against the live database while the app writes: it sees committed rows only. In code, `connect_readonly(path)` gives the same connection.
+
+This guards the connection, not the file: a process that can write `data/` can still open it read-write, so give an agent this command rather than the file.
+
 ## Supplier invoices
 
 Each week, photograph the supplier's invoice (거래명세표 or web order sheet) and load it on the host:

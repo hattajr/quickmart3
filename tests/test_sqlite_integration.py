@@ -404,6 +404,25 @@ def test_checkout_and_feedback_persist_expected_rows(harness: AppHarness) -> Non
     assert feedback_row["is_deleted"] == "N"
 
 
+def test_checkout_records_database_name_and_price_not_the_browser_values(harness: AppHarness) -> None:
+    """A forged price or name in the cart must never reach sold_items."""
+    _seed_product(harness.sqlite_path, 1, "Fresh Milk", "dairy")
+
+    payload = {"items": {"1": {"id": 1, "name": "Forged Name", "price": 1, "qty": 2}}}
+
+    response = harness.client.post("/finish", json=payload, headers={"user-agent": "pytest-agent"})
+
+    assert response.status_code == 200
+    row = _query_one(
+        harness.sqlite_path,
+        "SELECT item_name, price_at_purchase, quantity, total_price FROM sold_items",
+    )
+    assert row["item_name"] == "Fresh Milk"
+    assert row["price_at_purchase"] == 100
+    assert row["quantity"] == 2
+    assert row["total_price"] == 200
+
+
 def test_checkout_rejects_carts_with_missing_products(harness: AppHarness) -> None:
     """Checkout should fail fast when the cart references a product that no longer exists."""
     payload = {

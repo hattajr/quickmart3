@@ -119,6 +119,7 @@ def _render_search_item(row: object) -> str:
         <div id="search-item-{product_id}"
             class="flex border-2 rounded-md border-gray-900 h-16 bg-white cursor-pointer hover:bg-gray-50"
             @click="
+                const query = $store.search.query;
                 fetch('/api/items/{product_id}')
                     .then(res => res.json())
                     .then(data => {{
@@ -130,7 +131,7 @@ def _render_search_item(row: object) -> str:
                             body: JSON.stringify({{
                                 product_id: {product_id},
                                 product_name: data.name,
-                                search_query: $store.search.query
+                                search_query: query
                             }})
                         }}).catch(err => console.error('Log failed:', err));
                     }})

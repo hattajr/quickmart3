@@ -15,6 +15,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import (
@@ -99,6 +100,8 @@ app.add_middleware(
     same_site="lax",
     max_age=8 * 60 * 60,
 )
+# Search fragments and the product index are large and repetitive: compress them.
+app.add_middleware(GZipMiddleware, minimum_size=512)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 
 app.include_router(main_routes.router, tags=["main"])

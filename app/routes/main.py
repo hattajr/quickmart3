@@ -18,6 +18,7 @@ from app.config import (
     AWS_ACCESS_KEY_ID,
     AWS_SECRET_ACCESS_KEY,
     CAROUSEL_IMAGE_BASE_URL,
+    FUZZY_SEARCH_THRESHOLD,
     PAYMENT_TEMPLATE_CONTEXT,
     S3_BUCKET_NAME,
     S3_CAROUSEL_IMAGES_FOLDER,
@@ -190,7 +191,9 @@ def initialize_session(request: Request):
     request.session["cart"] = {}
 
     logger.debug(f"New session created: {request.session['session_id']}")
-    return templates.TemplateResponse(request, "home/index.html", context={})
+    return templates.TemplateResponse(
+        request, "home/index.html", context={"fuzzy_search_threshold": FUZZY_SEARCH_THRESHOLD}
+    )
 
 
 @router.post("/finish")

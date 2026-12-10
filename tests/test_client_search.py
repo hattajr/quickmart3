@@ -201,3 +201,86 @@ def test_search_fragment_has_one_onerror_to_the_placeholder_and_no_extension_cha
     assert fragment.count('onerror="this.onerror=null;this.src=this.dataset.fallback"') == 2
     assert ".jpg'" not in fragment
     assert ".jpeg" not in fragment
+
+
+# --- commit 3: the client index endpoints -------------------------------------
+
+
+def _version(sqlite_path: Path) -> int:
+    return _scalar(sqlite_path, "SELECT value FROM _cache_meta WHERE key = 'search_version'")
+
+
+def test_products_payload_is_compact_with_resolved_images(harness: Harness) -> None:
+    base = harness.modules["app.config"].PRODUCT_IMAGE_BASE_URL
+    _seed_product(harness.sqlite_path, 1, "Indomie mie goreng", 800, "mie instan", barcode="0001")
+    _seed_product(harness.sqlite_path, 2, "SilverQueen", 3500, image_url="https://cdn.example/sq.jpg", barcode="0002")
+    _seed_product(harness.sqlite_path, 3, "Loose candy", 100)
+
+    response = harness.client.get("/api/products")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["etag"] == f'"{_version(harness.sqlite_path)}"'
+    assert response.json() == {
+        "v": _version(harness.sqlite_path),
+        "items": [
+            [1, "Indomie mie goreng", "mie instan", 800, f"{base}/0001.png"],
+            [2, "SilverQueen", "", 3500, "https://cdn.example/sq.jpg"],
+            [3, "Loose candy", "", 100, ""],
+        ],
+    }
+
+
+def test_products_payload_of_an_empty_catalog_is_valid(harness: Harness) -> None:
+    response = harness.client.get("/api/products")
+
+    assert response.status_code == 200
+    assert response.json() == {"v": _version(harness.sqlite_path), "items": []}
+
+
+def test_products_payload_revalidates_with_304_until_the_version_bumps(harness: Harness) -> None:
+    _seed_product(harness.sqlite_path, 1, "Indomie mie goreng", 800)
+    etag = harness.client.get("/api/products").headers["etag"]
+
+    cached = harness.client.get("/api/products", headers={"If-None-Match": etag})
+    assert cached.status_code == 304
+    assert cached.content == b""
+    assert cached.headers["etag"] == etag
+
+    with sqlite3.connect(harness.sqlite_path) as conn:
+        conn.execute("UPDATE products SET price = 900 WHERE id = 1")
+        conn.commit()
+
+    refreshed = harness.client.get("/api/products", headers={"If-None-Match": etag})
+    assert refreshed.status_code == 200
+    assert refreshed.headers["etag"] != etag
+    assert refreshed.json()["items"][0][3] == 900
+
+
+def test_products_payload_ignores_a_garbage_etag(harness: Harness) -> None:
+    _seed_product(harness.sqlite_path, 1, "Indomie mie goreng", 800)
+
+    response = harness.client.get("/api/products", headers={"If-None-Match": '"not-a-version"'})
+
+    assert response.status_code == 200
+    assert len(response.json()["items"]) == 1
+
+
+def test_version_endpoint_is_tiny_uncacheable_and_follows_product_writes(harness: Harness) -> None:
+    before = harness.client.get("/api/products/version")
+    _seed_product(harness.sqlite_path, 1, "Indomie mie goreng", 800)
+    after = harness.client.get("/api/products/version")
+
+    assert before.headers["cache-control"] == "no-store"
+    assert after.headers["cache-control"] == "no-store"
+    assert after.json() == {"v": _version(harness.sqlite_path)}
+    assert after.json()["v"] > before.json()["v"]
+    assert len(after.content) < 32
+
+
+def test_home_page_loads_fuzzy_before_the_search_script_with_the_server_cutoff(harness: Harness) -> None:
+    html_text = harness.client.get("/").text
+
+    cutoff = harness.modules["app.config"].FUZZY_SEARCH_THRESHOLD
+    assert html_text.index("/static/js/fuzzy.js") < html_text.index("/static/js/product_search.js")
+    assert f'data-cutoff="{cutoff}"' in html_text

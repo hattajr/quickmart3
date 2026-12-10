@@ -3,6 +3,8 @@ Product search and catalog route handlers.
 """
 
 import html
+import json
+import sqlite3
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Request, UploadFile
@@ -146,6 +148,55 @@ def _render_search_item(row: object) -> str:
             </div>
         </div>
             """
+
+
+def _read_search_version(cursor: sqlite3.Cursor) -> int:
+    """Read the products version counter that the products triggers bump."""
+    row = cursor.execute("SELECT value FROM _cache_meta WHERE key = 'search_version'").fetchone()
+    return int(row[0]) if row else 0
+
+
+def _fetch_index_payload() -> dict:
+    """Read the version and every product row in one read transaction, so they describe the same DB state."""
+    for conn in get_db():
+        cursor = conn.cursor()
+        # An explicit BEGIN pins one snapshot: autocommit reads could straddle a write.
+        cursor.execute("BEGIN")
+        version = _read_search_version(cursor)
+        rows = cursor.execute("SELECT id, name, keyword, price, image_url, barcode FROM products ORDER BY id")
+        items = [
+            [
+                row["id"],
+                row["name"],
+                row["keyword"] or "",
+                row["price"],
+                resolve_product_image(row["image_url"], row["barcode"]),
+            ]
+            for row in rows
+        ]
+        conn.rollback()
+        return {"v": version, "items": items}
+    raise RuntimeError("get_db yielded no connection")
+
+
+@router.get("/api/products")
+async def list_products(request: Request) -> Response:
+    """Serve the whole catalog for on-phone search; a client holding the current version gets an empty 304."""
+    payload = _fetch_index_payload()
+    headers = {"ETag": f'"{payload["v"]}"', "Cache-Control": "no-cache"}
+    if request.headers.get("if-none-match") == headers["ETag"]:
+        return Response(status_code=304, headers=headers)
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return Response(content=body, media_type="application/json", headers=headers)
+
+
+@router.get("/api/products/version")
+async def products_version() -> JSONResponse:
+    """Tiny freshness probe: the catalog version, never cached."""
+    for conn in get_db():
+        version = _read_search_version(conn.cursor())
+        return JSONResponse({"v": version}, headers={"Cache-Control": "no-store"})
+    raise RuntimeError("get_db yielded no connection")
 
 
 @router.get("/search")

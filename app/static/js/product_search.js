@@ -9,6 +9,9 @@
  * Freshness: GET /api/products/version is a tiny probe. On a new version the
  * list is refetched (conditional on its ETag), cart names and prices are
  * patched, and an open search is redrawn. /finish prices from the DB anyway.
+ *
+ * Logging: typing pauses, taps and closes are queued as search events and sent
+ * with sendBeacon to POST /api/search-events.
  */
 (() => {
   'use strict';
@@ -16,8 +19,14 @@
   const CUTOFF = Number(document.currentScript && document.currentScript.dataset.cutoff) || 60;
   const RESULT_LIMIT = 20;
   const QUERY_MIN_LEN = 2;
+  const QUERY_MAX_LEN = 100; // the server rejects more
+  const TOP_IDS_MAX = 5;
   const POLL_MS = 30000;
   const CHECK_MIN_GAP_MS = 3000;
+  const PAUSE_MS = 1500;
+  const FLUSH_MS = 2000;
+  const BATCH_MAX = 10; // under the server's 20 events and 8 KB per request
+  const QUEUE_MAX = 50;
   const IDB_TIMEOUT_MS = 2000;
   const IDB_NAME = 'quickmart-shop';
   const IDB_STORE = 'kv';
@@ -29,6 +38,7 @@
 
   const state = { ready: false, version: -1, items: [], byId: new Map() };
   const elementCache = new Map(); // product id -> result row, so images are not rebuilt per keystroke
+  let shown = { query: '', ids: [] }; // what the results list currently shows
 
   function alpineStore(name) {
     return window.Alpine && typeof window.Alpine.store === 'function' ? window.Alpine.store(name) : undefined;
@@ -221,13 +231,21 @@
 
   function renderFor(rawQuery) {
     if (rawQuery.trim().length < QUERY_MIN_LEN) {
+      shown = { query: '', ids: [] };
       resultsEl.replaceChildren();
       return;
     }
     const inCart = cartIds();
     const candidates = state.items.filter((item) => !inCart.has(item.id));
     const ids = window.QMFuzzy.extract(rawQuery, candidates, CUTOFF, RESULT_LIMIT);
+    shown = { query: rawQuery.trim(), ids };
     renderIds(ids);
+  }
+
+  function onInput() {
+    renderFor(input.value);
+    clearTimeout(pauseTimer);
+    if (shown.query) pauseTimer = setTimeout(() => recordEvent(null), PAUSE_MS);
   }
 
   function selectProduct(item) {
@@ -239,6 +257,7 @@
     }
     // The query must be read before close() clears it.
     const query = input.value;
+    recordEvent(item.id);
     cart.addItem({ id: item.id, name: item.name, price: item.price, image_url: item.image });
     search.close();
     fetch('/api/log-search-selection', {
@@ -249,6 +268,58 @@
     checkVersion(false);
   }
 
+  // --- search events -----------------------------------------------------------
+
+  const queue = [];
+  let pauseTimer = 0;
+  let flushTimer = 0;
+  let lastRecordedQuery = '';
+
+  // tappedId is null for a typing pause or a close; a tap always records.
+  function recordEvent(tappedId) {
+    clearTimeout(pauseTimer);
+    const query = shown.query.slice(0, QUERY_MAX_LEN).trim();
+    if (query.length < QUERY_MIN_LEN) return;
+    if (tappedId === null && query === lastRecordedQuery) return;
+    lastRecordedQuery = query;
+    queue.push({
+      query,
+      result_count: shown.ids.length,
+      top_product_ids: shown.ids.slice(0, TOP_IDS_MAX),
+      tapped_product_id: tappedId,
+    });
+    if (queue.length > QUEUE_MAX) queue.shift();
+    clearTimeout(flushTimer);
+    flushTimer = setTimeout(flushEvents, FLUSH_MS);
+  }
+
+  function flushEvents() {
+    clearTimeout(flushTimer);
+    while (queue.length) {
+      const batch = queue.splice(0, BATCH_MAX);
+      const body = new Blob([JSON.stringify(batch)], { type: 'application/json' });
+      if (typeof navigator.sendBeacon !== 'function' || !navigator.sendBeacon('/api/search-events', body)) {
+        console.warn('Search events not sent, the browser refused the beacon');
+        return;
+      }
+    }
+  }
+
+  function watchSearchClose() {
+    const search = alpineStore('search');
+    if (!search || !window.Alpine) return;
+    let wasOpen = Boolean(search.isOpen);
+    window.Alpine.effect(() => {
+      const isOpen = Boolean(search.isOpen);
+      if (wasOpen && !isOpen) {
+        recordEvent(null);
+        lastRecordedQuery = ''; // the next search session may repeat this query
+        shown = { query: '', ids: [] };
+      }
+      wasOpen = isOpen;
+    });
+  }
+
   // --- start ---------------------------------------------------------------------
 
   function takeOverFromHtmx() {
@@ -257,6 +328,11 @@
     input.addEventListener('htmx:beforeSwap', (event) => {
       event.detail.shouldSwap = false;
     });
+  }
+
+  function onAlpineReady(callback) {
+    if (alpineStore('search')) callback();
+    else document.addEventListener('alpine:initialized', callback, { once: true });
   }
 
   async function init() {
@@ -271,12 +347,15 @@
     }
     state.ready = true;
     takeOverFromHtmx();
-    input.addEventListener('input', () => renderFor(input.value));
+    input.addEventListener('input', onInput);
     if (input.value.trim().length >= QUERY_MIN_LEN) renderFor(input.value);
 
+    onAlpineReady(watchSearchClose);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') checkVersion(false);
+      else flushEvents();
     });
+    window.addEventListener('pagehide', flushEvents);
     window.addEventListener('focus', () => checkVersion(false));
     setInterval(() => {
       if (document.visibilityState === 'visible') checkVersion(false);

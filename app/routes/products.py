@@ -11,12 +11,22 @@ from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Request, Up
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 from loguru import logger
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 
 from app.config import NO_IMAGE_URL, PAYMENT_TEMPLATE_CONTEXT, PRODUCT_IMAGE_BASE_URL
 from app.db.database import get_db
 from app.utils import get_client_ip
+from app.utils.event_cap import EventCap
 from app.utils.product_cache import product_cache
 from app.utils.product_image import resolve_product_image
+
+SEARCH_EVENTS_BATCH_MAX = 20
+SEARCH_EVENTS_BODY_BYTES_MAX = 8 * 1024
+SEARCH_EVENTS_PER_SESSION_PER_HOUR = 300
+SEARCH_EVENT_CAP_KEYS_MAX = 10_000
+SEARCH_EVENT_QUERY_LEN_MAX = 100
+SEARCH_EVENT_RESULT_COUNT_MAX = 1000
+SEARCH_EVENT_TOP_IDS_MAX = 5
 
 router: APIRouter = APIRouter()
 templates: Jinja2Templates = Jinja2Templates(directory="app/templates")
@@ -76,6 +86,91 @@ async def log_selection(request: Request, background_tasks: BackgroundTasks) -> 
     except Exception as e:
         logger.error(f"Error in log_selection endpoint: {e}")
         return Response(status_code=500)
+
+
+class SearchEvent(BaseModel):
+    """One search the phone reports; strict, so a string never passes for an int."""
+
+    model_config = ConfigDict(strict=True)
+
+    query: str
+    result_count: int = Field(ge=0, le=SEARCH_EVENT_RESULT_COUNT_MAX)
+    top_product_ids: list[int] = Field(max_length=SEARCH_EVENT_TOP_IDS_MAX)
+    tapped_product_id: int | None = None
+
+    @field_validator("query")
+    @classmethod
+    def trim_and_bound_query(cls, value: str) -> str:
+        """Trim the query, then require 1 to 100 characters."""
+        trimmed = value.strip()
+        if not 1 <= len(trimmed) <= SEARCH_EVENT_QUERY_LEN_MAX:
+            raise ValueError(f"query must be 1 to {SEARCH_EVENT_QUERY_LEN_MAX} characters")
+        return trimmed
+
+
+search_events_adapter: TypeAdapter[list[SearchEvent]] = TypeAdapter(list[SearchEvent])
+search_event_cap = EventCap(limit=SEARCH_EVENTS_PER_SESSION_PER_HOUR, window_s=3600, keys_max=SEARCH_EVENT_CAP_KEYS_MAX)
+
+
+def insert_search_events(session_id: str | None, events: list[SearchEvent]) -> None:
+    """Background task: store one batch of search events in a single transaction."""
+    rows = [
+        (
+            session_id,
+            event.query,
+            event.result_count,
+            ",".join(str(product_id) for product_id in event.top_product_ids),
+            event.tapped_product_id,
+        )
+        for event in events
+    ]
+    try:
+        for conn in get_db():
+            conn.executemany(
+                """
+                INSERT INTO search_events (session_id, query, result_count, top_product_ids, tapped_product_id)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            conn.commit()
+        logger.info(f"Logged {len(rows)} search events")
+    except sqlite3.Error as e:
+        logger.error(f"Failed to log search events: {e}")
+
+
+async def read_body_capped(request: Request, bytes_max: int) -> bytes | None:
+    """Read the request body, or return None as soon as it grows past bytes_max."""
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > bytes_max:
+        return None
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > bytes_max:
+            return None
+    return bytes(body)
+
+
+@router.post("/api/search-events")
+async def log_search_events(request: Request, background_tasks: BackgroundTasks) -> Response:
+    """Store a batch of search events sent by the phone (sendBeacon); any invalid event rejects the batch."""
+    body = await read_body_capped(request, SEARCH_EVENTS_BODY_BYTES_MAX)
+    if body is None:
+        return Response(status_code=413)
+    try:
+        events = search_events_adapter.validate_json(body)
+    except ValidationError:
+        return Response(status_code=400)
+    if not 1 <= len(events) <= SEARCH_EVENTS_BATCH_MAX:
+        return Response(status_code=400)
+
+    session_id = request.session.get("session_id")
+    if not search_event_cap.allow(session_id or get_client_ip(request), len(events)):
+        return Response(status_code=429)
+
+    background_tasks.add_task(insert_search_events, session_id, events)
+    return Response(status_code=204)
 
 
 @router.get("/api/items/{item_id}")

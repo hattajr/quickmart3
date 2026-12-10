@@ -98,6 +98,18 @@ CREATE TABLE IF NOT EXISTS search_selections (
 );
 CREATE INDEX IF NOT EXISTS idx_search_selections_selected_at ON search_selections(selected_at);
 
+-- One row per search the phone reports: a typing pause, a tap or a close. Kept forever.
+CREATE TABLE IF NOT EXISTS search_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NULL,
+    query TEXT NOT NULL,
+    result_count INTEGER NOT NULL,
+    top_product_ids TEXT NOT NULL,
+    tapped_product_id INTEGER NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_search_events_created_at ON search_events(created_at);
+
 CREATE TABLE IF NOT EXISTS feedback_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL,

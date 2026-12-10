@@ -1,6 +1,7 @@
 """Shop search: server quick wins, image resolver, client-index endpoints and search-event logging."""
 
 import importlib
+import json
 import os
 import sqlite3
 import sys
@@ -284,3 +285,173 @@ def test_home_page_loads_fuzzy_before_the_search_script_with_the_server_cutoff(h
     cutoff = harness.modules["app.config"].FUZZY_SEARCH_THRESHOLD
     assert html_text.index("/static/js/fuzzy.js") < html_text.index("/static/js/product_search.js")
     assert f'data-cutoff="{cutoff}"' in html_text
+
+
+# --- commit 4: search events ---------------------------------------------------
+
+
+def _event(query: str = "indomie", **overrides: Any) -> dict[str, Any]:
+    event: dict[str, Any] = {"query": query, "result_count": 3, "top_product_ids": [1, 2, 3], "tapped_product_id": None}
+    event.update(overrides)
+    return event
+
+
+def _post_events(client: TestClient, payload: Any, **kwargs: Any) -> Any:
+    body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+    return client.post("/api/search-events", content=body, headers={"Content-Type": "application/json"}, **kwargs)
+
+
+def _event_rows(sqlite_path: Path) -> list[tuple[Any, ...]]:
+    with sqlite3.connect(sqlite_path) as conn:
+        return conn.execute(
+            "SELECT session_id, query, result_count, top_product_ids, tapped_product_id FROM search_events ORDER BY id"
+        ).fetchall()
+
+
+def test_search_events_are_stored_with_the_session_trimmed_and_comma_joined(harness: Harness) -> None:
+    harness.client.get("/")  # starts a session
+
+    response = _post_events(
+        harness.client,
+        [_event("  indomie  "), _event("teh", result_count=0, top_product_ids=[], tapped_product_id=7)],
+    )
+
+    rows = _event_rows(harness.sqlite_path)
+    assert response.status_code == 204
+    assert [row[1:] for row in rows] == [("indomie", 3, "1,2,3", None), ("teh", 0, "", 7)]
+    assert rows[0][0] and rows[0][0] == rows[1][0]
+
+
+def test_search_events_without_a_session_are_stored_with_a_null_session(harness: Harness) -> None:
+    response = _post_events(harness.client, [_event()])
+
+    assert response.status_code == 204
+    assert _event_rows(harness.sqlite_path)[0][0] is None
+
+
+def test_search_events_accept_the_limits_exactly(harness: Harness) -> None:
+    events = [_event("q" * 100, result_count=1000, top_product_ids=[1, 2, 3, 4, 5])] * 20
+
+    response = _post_events(harness.client, events)
+
+    assert response.status_code == 204
+    assert len(_event_rows(harness.sqlite_path)) == 20
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param([], id="empty batch"),
+        pytest.param([_event()] * 21, id="21 events"),
+        pytest.param([_event("")], id="empty query"),
+        pytest.param([_event("   ")], id="blank query"),
+        pytest.param([_event("q" * 101)], id="101 chars"),
+        pytest.param([_event(5)], id="query is a number"),
+        pytest.param([_event(result_count="3")], id="count is a string"),
+        pytest.param([_event(result_count=True)], id="count is a bool"),
+        pytest.param([_event(result_count=1.5)], id="count is a float"),
+        pytest.param([_event(result_count=-1)], id="negative count"),
+        pytest.param([_event(result_count=1001)], id="count over 1000"),
+        pytest.param([_event(top_product_ids=[1, 2, 3, 4, 5, 6])], id="six ids"),
+        pytest.param([_event(top_product_ids=["1"])], id="id is a string"),
+        pytest.param([_event(top_product_ids="1,2")], id="ids is a string"),
+        pytest.param([_event(tapped_product_id="7")], id="tapped is a string"),
+        pytest.param({"query": "indomie"}, id="not an array"),
+        pytest.param([_event(), _event("")], id="one bad event among good ones"),
+        pytest.param([{"query": "indomie"}], id="missing fields"),
+        pytest.param(b"not json", id="not json"),
+    ],
+)
+def test_search_events_reject_the_whole_batch_on_any_invalid_event(harness: Harness, payload: Any) -> None:
+    response = _post_events(harness.client, payload)
+
+    assert response.status_code == 400
+    assert _event_rows(harness.sqlite_path) == []
+
+
+def test_search_events_reject_a_body_over_8_kb(harness: Harness) -> None:
+    padded = [{**_event(), "pad": "x" * 9000}]
+
+    response = _post_events(harness.client, padded)
+
+    assert response.status_code == 413
+    assert _event_rows(harness.sqlite_path) == []
+
+
+def test_search_events_cap_each_session_at_300_an_hour_and_429_after(harness: Harness) -> None:
+    harness.client.get("/")
+    statuses = [_post_events(harness.client, [_event()] * 20).status_code for _ in range(16)]
+    other_session = TestClient(harness.client.app)
+    other_session.get("/")
+
+    assert statuses == [204] * 15 + [429]
+    assert len(_event_rows(harness.sqlite_path)) == 300
+    assert _post_events(other_session, [_event()]).status_code == 204
+    other_session.close()
+
+
+def test_event_cap_counts_per_key_and_refuses_without_consuming() -> None:
+    from app.utils.event_cap import EventCap
+
+    cap = EventCap(limit=5, window_s=60, keys_max=10, clock=lambda: 0.0)
+
+    assert cap.allow("a", 3)
+    assert not cap.allow("a", 3)  # 3 + 3 > 5 and nothing was consumed
+    assert cap.allow("a", 2)
+    assert not cap.allow("a", 1)
+    assert cap.allow("b", 5)
+
+
+def test_event_cap_starts_a_new_window_after_the_window_passes() -> None:
+    from app.utils.event_cap import EventCap
+
+    now_s = [0.0]
+    cap = EventCap(limit=2, window_s=3600, keys_max=10, clock=lambda: now_s[0])
+    assert cap.allow("a", 2)
+    assert not cap.allow("a", 1)
+
+    now_s[0] = 3599.0
+    assert not cap.allow("a", 1)
+    now_s[0] = 3600.0
+    assert cap.allow("a", 2)
+
+
+def test_event_cap_forgets_the_least_recently_used_key_when_full() -> None:
+    from app.utils.event_cap import EventCap
+
+    cap = EventCap(limit=1, window_s=60, keys_max=3, clock=lambda: 0.0)
+    for key in ("a", "b", "c"):
+        assert cap.allow(key, 1)
+    assert not cap.allow("a", 1)  # "a" is now the most recent
+    assert cap.allow("d", 1)  # evicts "b"
+
+    assert len(cap) == 3
+    assert cap.allow("b", 1)  # forgotten, so it starts fresh
+    assert not cap.allow("a", 1)
+
+
+@pytest.mark.parametrize("kwargs", [{"limit": 0}, {"window_s": 0}, {"keys_max": 0}])
+def test_event_cap_rejects_nonsense_settings(kwargs: dict[str, float]) -> None:
+    from app.utils.event_cap import EventCap
+
+    settings = {"limit": 1, "window_s": 1.0, "keys_max": 1} | kwargs
+    with pytest.raises(ValueError):
+        EventCap(**settings)  # type: ignore[arg-type]
+
+
+def test_schema_creates_search_events_idempotently(harness: Harness) -> None:
+    harness.modules["app.db.database"].init_db()
+
+    with sqlite3.connect(harness.sqlite_path) as conn:
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(search_events)")]
+        indexes = [row[1] for row in conn.execute("PRAGMA index_list(search_events)")]
+    assert columns == [
+        "id",
+        "session_id",
+        "query",
+        "result_count",
+        "top_product_ids",
+        "tapped_product_id",
+        "created_at",
+    ]
+    assert "idx_search_events_created_at" in indexes

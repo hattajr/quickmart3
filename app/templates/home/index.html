@@ -129,12 +129,25 @@
               $store.toasts.show('Cart is empty', 'error');
               return;
             }
-            // Send checkout request (fire-and-forget)
+            // Send checkout request. The server prices every line from the
+            // database and returns what it charged; patch the cart from that
+            // so the thank-you total (bound to the cart) matches the sale.
             fetch('/finish', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ items: $store.cart.items })
-            }).catch(err => console.error('Checkout request failed:', err));
+            })
+              .then(res => res.ok ? res.json() : Promise.reject(new Error('Checkout rejected: ' + res.status)))
+              .then(data => {
+                const updatedItems = { ...$store.cart.items };
+                data.items.forEach(line => {
+                  if (updatedItems[line.id]) {
+                    updatedItems[line.id] = { ...updatedItems[line.id], name: line.name, price: line.price };
+                  }
+                });
+                $store.cart.items = updatedItems;
+              })
+              .catch(err => console.error('Checkout request failed:', err));
             
             // Show thank you modal immediately
             $el.closest('#main-content').querySelector('#thankyou-modal').showModal();

@@ -23,6 +23,7 @@ MODULE_NAMES = [
     "app.db.database",
     "app.utils",
     "app.utils.product_cache",
+    "app.utils.product_image",
     "app.routes.products",
     "app.routes.main",
 ]
@@ -73,12 +74,13 @@ def harness(tmp_path: Path) -> Iterator[Harness]:
     sqlite_dir = tmp_path / "data"
     sqlite_dir.mkdir()
     sqlite_path = sqlite_dir / "quickmart.test.sqlite3"
-    env_keys = ["SQLITE_DIR", "SQLITE_PATH", "SESSION_SECRET_KEY", "ADMIN_PASSWORD"]
+    env_keys = ["SQLITE_DIR", "SQLITE_PATH", "SESSION_SECRET_KEY", "ADMIN_PASSWORD", "S3_ENDPOINT_URL"]
     original_env = {key: os.environ.get(key) for key in env_keys}
     os.environ["SQLITE_DIR"] = str(sqlite_dir)
     os.environ["SQLITE_PATH"] = str(sqlite_path)
     os.environ["SESSION_SECRET_KEY"] = "t" * 32
     os.environ["ADMIN_PASSWORD"] = "test-admin-password"
+    os.environ["S3_ENDPOINT_URL"] = "https://proj.storage.supabase.co"
     modules = _reload_modules()
     modules["app.db.database"].init_db()
     app = FastAPI()
@@ -139,3 +141,63 @@ def test_server_fragment_with_no_matches_still_renders(harness: Harness) -> None
     fragment = harness.client.get("/search", params={"q": "zzzzzzzzzz"}).text
 
     assert "No results found" in fragment
+
+
+# --- commit 2: one image resolver ---------------------------------------------
+
+IMAGE_BASE = "https://img.example/shop"
+
+
+@pytest.mark.parametrize(
+    ("image_url", "barcode", "expected"),
+    [
+        ("https://cdn.example/a.jpg", "123", "https://cdn.example/a.jpg"),
+        (None, "123", f"{IMAGE_BASE}/123.png"),
+        ("", "123", f"{IMAGE_BASE}/123.png"),
+        ("   ", "123", f"{IMAGE_BASE}/123.png"),
+        ("https://cdn.example/a.jpg", None, "https://cdn.example/a.jpg"),
+        (None, None, ""),
+        ("", "", ""),
+        (None, "  ", ""),
+    ],
+)
+def test_resolver_prefers_stored_url_then_barcode_png_then_empty(
+    image_url: str | None, barcode: str | None, expected: str
+) -> None:
+    from app.utils.product_image import resolve_product_image
+
+    assert resolve_product_image(image_url, barcode, IMAGE_BASE) == expected
+
+
+def test_resolver_gives_empty_when_no_image_base_is_configured() -> None:
+    from app.utils.product_image import resolve_product_image
+
+    assert resolve_product_image(None, "123", "") == ""
+    assert resolve_product_image("https://cdn.example/a.jpg", "123", "") == "https://cdn.example/a.jpg"
+
+
+def test_item_api_uses_the_resolver_and_never_says_none(harness: Harness) -> None:
+    base = harness.modules["app.config"].PRODUCT_IMAGE_BASE_URL
+    _seed_product(harness.sqlite_path, 1, "Stored", 100, image_url="https://cdn.example/s.jpg", barcode="111")
+    _seed_product(harness.sqlite_path, 2, "By barcode", 100, barcode="222")
+    _seed_product(harness.sqlite_path, 3, "No picture", 100)
+
+    images = [harness.client.get(f"/api/items/{pid}").json()["image_url"] for pid in (1, 2, 3)]
+
+    assert images == ["https://cdn.example/s.jpg", f"{base}/222.png", ""]
+    assert "None" not in "".join(images)
+
+
+def test_search_fragment_has_one_onerror_to_the_placeholder_and_no_extension_chain(harness: Harness) -> None:
+    base = harness.modules["app.config"].PRODUCT_IMAGE_BASE_URL
+    no_image = harness.modules["app.config"].NO_IMAGE_URL
+    _seed_product(harness.sqlite_path, 1, "Indomie goreng", 800, barcode="222")
+    _seed_product(harness.sqlite_path, 2, "Indomie soto", 800)
+
+    fragment = harness.client.get("/search", params={"q": "indomie"}).text
+
+    assert f'src="{base}/222.png"' in fragment
+    assert f'src="{no_image}"' in fragment
+    assert fragment.count('onerror="this.onerror=null;this.src=this.dataset.fallback"') == 2
+    assert ".jpg'" not in fragment
+    assert ".jpeg" not in fragment

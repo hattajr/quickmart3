@@ -10,10 +10,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 from loguru import logger
 
-from app.config import PAYMENT_TEMPLATE_CONTEXT, PRODUCT_IMAGE_BASE_URL
+from app.config import NO_IMAGE_URL, PAYMENT_TEMPLATE_CONTEXT, PRODUCT_IMAGE_BASE_URL
 from app.db.database import get_db
 from app.utils import get_client_ip
 from app.utils.product_cache import product_cache
+from app.utils.product_image import resolve_product_image
 
 router: APIRouter = APIRouter()
 templates: Jinja2Templates = Jinja2Templates(directory="app/templates")
@@ -88,9 +89,7 @@ async def get_item_api(item_id: int):
         if row is None:
             raise HTTPException(status_code=404, detail="Item not found")
 
-        # Server-side image fallback cascade
-        img_url = row["image_url"] if row["image_url"] else f"{PRODUCT_IMAGE_BASE_URL}/{row['barcode']}.png"
-
+        img_url = resolve_product_image(row["image_url"], row["barcode"])
         return JSONResponse(
             content={"id": row["id"], "name": row["name"], "price": float(row["price"]), "image_url": img_url}
         )
@@ -104,14 +103,10 @@ def _render_search_item(row: object) -> str:
     """
 
     # sqlite3.Row supports dict-style access
-    img_url = row["image_url"] if row["image_url"] else f"{PRODUCT_IMAGE_BASE_URL}/{row['barcode']}.png"  # type: ignore[index]
-    base_url = PRODUCT_IMAGE_BASE_URL
-    fallback_url = "https://upload.wikimedia.org/wikipedia/commons/1/14/No_Image_Available.jpg?20200913095930"
+    img_url = resolve_product_image(row["image_url"], row["barcode"])  # type: ignore[index]
 
-    safe_img_url = html.escape(img_url, quote=True)
-    safe_barcode = html.escape(row["barcode"] or "", quote=True)  # type: ignore[index]
-    safe_base_url = html.escape(base_url, quote=True)
-    safe_fallback_url = html.escape(fallback_url, quote=True)
+    safe_img_url = html.escape(img_url or NO_IMAGE_URL, quote=True)
+    safe_fallback_url = html.escape(NO_IMAGE_URL, quote=True)
     safe_name = html.escape(row["name"])  # type: ignore[index]
     product_id = row["id"]  # type: ignore[index]
 
@@ -140,10 +135,8 @@ def _render_search_item(row: object) -> str:
             >
             <div class="aspect-[3/4] w-16 overflow-hidden p-1 flex-shrink-0">
             <img src="{safe_img_url}"
-                data-base="{safe_base_url}"
-                data-barcode="{safe_barcode}"
                 data-fallback="{safe_fallback_url}"
-                onerror="if(!this.dataset.r){{this.dataset.r='1';this.src=this.dataset.base+'/'+this.dataset.barcode+'.jpg'}}else if(this.dataset.r=='1'){{this.dataset.r='2';this.src=this.dataset.base+'/'+this.dataset.barcode+'.jpeg'}}else{{this.onerror=null;this.src=this.dataset.fallback}}"
+                onerror="this.onerror=null;this.src=this.dataset.fallback"
                  class="object-cover w-full h-full rounded-md" />
             </div>
             <div class="flex-1 p-2 flex items-center min-w-0">

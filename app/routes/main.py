@@ -10,7 +10,7 @@ from urllib.parse import quote
 import boto3
 from botocore.client import Config
 from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 from loguru import logger
 
@@ -209,6 +209,7 @@ async def finish_checkout(request: Request) -> Response:
         logger.error(f"Failed to parse checkout JSON: {e}")
         return Response(status_code=400, content="Invalid request body")
 
+    priced_items: list[dict] = []
     if cart_items_dict:
         # Get or create session_id
         session_id = request.session.get("session_id")
@@ -221,12 +222,11 @@ async def finish_checkout(request: Request) -> Response:
         ua_info = parse_user_agent(request)
         cart_items_list = list(cart_items_dict.values())
 
-        # Validate all product IDs exist. Done inside the same connection that
-        # will write, so the check and the inserts share one SQLite transaction
-        # and there is no window for a concurrent delete to pass validation but
-        # fail the FK constraint after the response is already sent.
+        # Product ids are validated and priced inside the same connection that
+        # writes, so the read and the inserts share one SQLite transaction and
+        # the client's name and price are never trusted.
         try:
-            insert_transactions_batch(session_id=session_id, items=cart_items_list)
+            priced_items = insert_transactions_batch(session_id=session_id, items=cart_items_list)
             insert_sold_session(
                 session_id=session_id,
                 ip_address=ip_address,
@@ -242,7 +242,8 @@ async def finish_checkout(request: Request) -> Response:
 
         logger.info(f"Checkout persisted for session {session_id}")
 
-    return Response(status_code=200)
+    total = sum(item["total"] for item in priced_items)
+    return JSONResponse(content={"ok": True, "items": priced_items, "total": total})
 
 
 @router.post("/feedback")

@@ -404,6 +404,127 @@ def test_checkout_and_feedback_persist_expected_rows(harness: AppHarness) -> Non
     assert feedback_row["is_deleted"] == "N"
 
 
+def test_checkout_records_database_name_and_price_not_the_browser_values(harness: AppHarness) -> None:
+    """A forged price or name in the cart must never reach sold_items."""
+    _seed_product(harness.sqlite_path, 1, "Fresh Milk", "dairy")
+
+    payload = {"items": {"1": {"id": 1, "name": "Forged Name", "price": 1, "qty": 2}}}
+
+    response = harness.client.post("/finish", json=payload, headers={"user-agent": "pytest-agent"})
+
+    assert response.status_code == 200
+    row = _query_one(
+        harness.sqlite_path,
+        "SELECT item_name, price_at_purchase, quantity, total_price FROM sold_items",
+    )
+    assert row["item_name"] == "Fresh Milk"
+    assert row["price_at_purchase"] == 100
+    assert row["quantity"] == 2
+    assert row["total_price"] == 200
+
+
+def test_checkout_response_lists_the_lines_it_charged(harness: AppHarness) -> None:
+    """The browser corrects its cart from the priced lines in the response."""
+    _seed_product(harness.sqlite_path, 1, "Fresh Milk", "dairy")
+    _seed_product(harness.sqlite_path, 2, "Bread", "bakery")
+
+    payload = {
+        "items": {
+            "1": {"id": 1, "name": "x", "price": 1, "qty": 2},
+            "2": {"id": 2, "name": "y", "price": 1, "qty": 3},
+        }
+    }
+
+    response = harness.client.post("/finish", json=payload, headers={"user-agent": "pytest-agent"})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": True,
+        "items": [
+            {"id": 1, "name": "Fresh Milk", "price": 100, "qty": 2, "total": 200},
+            {"id": 2, "name": "Bread", "price": 100, "qty": 3, "total": 300},
+        ],
+        "total": 500,
+    }
+
+
+def test_checkout_with_an_empty_cart_succeeds_and_writes_nothing(harness: AppHarness) -> None:
+    """An empty cart is a no-op that still answers 200 with an empty receipt."""
+    response = harness.client.post("/finish", json={"items": {}}, headers={"user-agent": "pytest-agent"})
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "items": [], "total": 0}
+    assert _query_value(harness.sqlite_path, "SELECT COUNT(*) FROM sold_items") == 0
+
+
+@pytest.mark.parametrize("bad_qty", [0, -1, 1.5, 2.0, "2", True, None, 10001])
+def test_checkout_rejects_invalid_quantities_without_writing(harness: AppHarness, bad_qty: object) -> None:
+    """Quantities must be ints in 1..10000; one bad line rejects the whole cart."""
+    _seed_product(harness.sqlite_path, 1, "Fresh Milk", "dairy")
+    _seed_product(harness.sqlite_path, 2, "Bread", "bakery")
+    payload = {
+        "items": {
+            "1": {"id": 1, "qty": 1},
+            "2": {"id": 2, "qty": bad_qty},
+        }
+    }
+
+    response = harness.client.post("/finish", json=payload, headers={"user-agent": "pytest-agent"})
+
+    assert response.status_code == 400
+    assert _query_value(harness.sqlite_path, "SELECT COUNT(*) FROM sold_items") == 0
+    assert _query_value(harness.sqlite_path, "SELECT COUNT(*) FROM sold_sessions") == 0
+
+
+@pytest.mark.parametrize("bad_id", ["1", 1.5, True, None])
+def test_checkout_rejects_non_integer_product_ids_without_writing(harness: AppHarness, bad_id: object) -> None:
+    """A product id that is not an int is rejected before any write."""
+    _seed_product(harness.sqlite_path, 1, "Fresh Milk", "dairy")
+
+    response = harness.client.post(
+        "/finish",
+        json={"items": {"1": {"id": bad_id, "qty": 1}}},
+        headers={"user-agent": "pytest-agent"},
+    )
+
+    assert response.status_code == 400
+    assert _query_value(harness.sqlite_path, "SELECT COUNT(*) FROM sold_items") == 0
+
+
+def test_checkout_with_one_unknown_product_writes_no_lines_at_all(harness: AppHarness) -> None:
+    """A valid line next to an unknown product id must not be recorded either."""
+    _seed_product(harness.sqlite_path, 1, "Fresh Milk", "dairy")
+    payload = {"items": {"1": {"id": 1, "qty": 1}, "999": {"id": 999, "qty": 1}}}
+
+    response = harness.client.post("/finish", json=payload, headers={"user-agent": "pytest-agent"})
+
+    assert response.status_code == 400
+    assert _query_value(harness.sqlite_path, "SELECT COUNT(*) FROM sold_items") == 0
+    assert _query_value(harness.sqlite_path, "SELECT COUNT(*) FROM sold_sessions") == 0
+
+
+def test_checkout_merges_lines_that_share_a_product_id(harness: AppHarness) -> None:
+    """Two cart keys for one product become one priced line with summed quantity."""
+    _seed_product(harness.sqlite_path, 1, "Fresh Milk", "dairy")
+    payload = {"items": {"a": {"id": 1, "qty": 2}, "b": {"id": 1, "qty": 3}}}
+
+    response = harness.client.post("/finish", json=payload, headers={"user-agent": "pytest-agent"})
+
+    assert response.json()["items"] == [{"id": 1, "name": "Fresh Milk", "price": 100, "qty": 5, "total": 500}]
+    assert _query_value(harness.sqlite_path, "SELECT COUNT(*) FROM sold_items") == 1
+
+
+def test_checkout_rejects_merged_quantity_over_the_limit(harness: AppHarness) -> None:
+    """The quantity cap also applies to the sum of lines for one product."""
+    _seed_product(harness.sqlite_path, 1, "Fresh Milk", "dairy")
+    payload = {"items": {"a": {"id": 1, "qty": 10000}, "b": {"id": 1, "qty": 1}}}
+
+    response = harness.client.post("/finish", json=payload, headers={"user-agent": "pytest-agent"})
+
+    assert response.status_code == 400
+    assert _query_value(harness.sqlite_path, "SELECT COUNT(*) FROM sold_items") == 0
+
+
 def test_checkout_rejects_carts_with_missing_products(harness: AppHarness) -> None:
     """Checkout should fail fast when the cart references a product that no longer exists."""
     payload = {
